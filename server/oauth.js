@@ -1,6 +1,7 @@
 const crypto = require('node:crypto');
 const { encrypt } = require('./crypto');
 const db = require('./db');
+const { getProviderCredential } = require('./provider-credentials');
 
 const specs = {
   x: { client: 'X_CLIENT_ID', secret: 'X_CLIENT_SECRET', authorize: 'https://twitter.com/i/oauth2/authorize', token: 'https://api.x.com/2/oauth2/token', scopes: ['tweet.write','users.read','offline.access'], pkce: true },
@@ -25,8 +26,8 @@ function register(app, requireAuth) {
     try {
       const platform=req.params.platform,spec=specs[platform];
       if(!spec)return res.status(404).json({error:'Unsupported platform.'});
-      const clientId=process.env[spec.client];
-      if(!clientId||!process.env[spec.secret])return res.status(503).json({error:`${platform} OAuth app credentials are not configured.`});
+      const [clientId,clientSecret]=await Promise.all([getProviderCredential(spec.client),getProviderCredential(spec.secret)]);
+      if(!clientId||!clientSecret)return res.status(503).json({error:`${platform} OAuth app credentials are not configured. Add ${spec.client} and ${spec.secret} to Supabase Vault.`});
       const state=b64url(crypto.randomBytes(32));
       const verifier=spec.pkce?b64url(crypto.randomBytes(48)):null;
       const api=db.client(),now=new Date();
@@ -51,7 +52,9 @@ function register(app, requireAuth) {
       if(found.error)throw found.error;
       if(!found.data)return res.status(400).send('OAuth state expired or invalid. Please restart the connection.');
       stateRow=found.data;
-      const platform=stateRow.platform,spec=specs[platform],clientId=process.env[spec.client],clientSecret=process.env[spec.secret];
+      const platform=stateRow.platform,spec=specs[platform];
+      const [clientId,clientSecret]=await Promise.all([getProviderCredential(spec.client),getProviderCredential(spec.secret)]);
+      if(!clientId||!clientSecret)throw new Error(`${platform} OAuth app credentials are not configured.`);
       let token;
       if(platform==='tiktok'){
         token=await providerJson(spec.token,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_key:clientId,client_secret:clientSecret,code,grant_type:'authorization_code',redirect_uri:callbackUrl()})});

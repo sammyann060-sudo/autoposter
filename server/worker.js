@@ -2,6 +2,7 @@ require('dotenv').config();
 const db = require('./db');
 const { decrypt } = require('./crypto');
 const { encrypt } = require('./crypto');
+const { getProviderCredential } = require('./provider-credentials');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 class UnrecoverableError extends Error {}
@@ -115,14 +116,20 @@ async function refreshExpiringTokens() {
       let endpoint, body, headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
       if (account.platform === 'x') {
         endpoint = 'https://api.x.com/2/oauth2/token';
-        headers.Authorization = 'Basic ' + Buffer.from(`${process.env.X_CLIENT_ID}:${process.env.X_CLIENT_SECRET}`).toString('base64');
-        body = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: process.env.X_CLIENT_ID || '' });
+        const clientId=await getProviderCredential('X_CLIENT_ID'),clientSecret=await getProviderCredential('X_CLIENT_SECRET');
+        if(!clientId||!clientSecret)throw new Error('X OAuth app credentials are not configured.');
+        headers.Authorization = 'Basic ' + Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
+        body = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: clientId });
       } else if (account.platform === 'youtube') {
         endpoint = 'https://oauth2.googleapis.com/token';
-        body = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: process.env.GOOGLE_CLIENT_ID || '', client_secret: process.env.GOOGLE_CLIENT_SECRET || '' });
+        const clientId=await getProviderCredential('GOOGLE_CLIENT_ID'),clientSecret=await getProviderCredential('GOOGLE_CLIENT_SECRET');
+        if(!clientId||!clientSecret)throw new Error('Google OAuth app credentials are not configured.');
+        body = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: clientId, client_secret: clientSecret });
       } else if (account.platform === 'tiktok') {
         endpoint = 'https://open.tiktokapis.com/v2/oauth/token/';
-        body = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken, client_key: process.env.TIKTOK_CLIENT_KEY || '', client_secret: process.env.TIKTOK_CLIENT_SECRET || '' });
+        const clientKey=await getProviderCredential('TIKTOK_CLIENT_KEY'),clientSecret=await getProviderCredential('TIKTOK_CLIENT_SECRET');
+        if(!clientKey||!clientSecret)throw new Error('TikTok OAuth app credentials are not configured.');
+        body = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken, client_key: clientKey, client_secret: clientSecret });
       } else continue;
       const response = await fetch(endpoint, { method: 'POST', headers, body });
       const result = await response.json().catch(() => ({}));

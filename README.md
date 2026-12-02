@@ -27,13 +27,25 @@ Configure these Vercel Production environment variables before relying on the li
 - `JWT_SECRET`: at least 32 random characters.
 - `TOKEN_ENCRYPTION_KEY`: 64 hexadecimal characters.
 - `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_PUBLIC_BASE_URL`, and optionally `S3_ENDPOINT` for uploads.
-- Shared provider OAuth app credentials (client ID/key and client secret) only for channels you intend to enable. These are app credentials, not users' personal social tokens. Add each deployed callback URL, `https://your-project.vercel.app/api/oauth/callback`, to the provider app. Users can sign in without connecting a channel; linking requires the corresponding provider app credentials.
 
 Apply the generated schema SQL once in the Supabase Dashboard's SQL Editor before using the app. `node server/migrate.js` prints the SQL; it does not connect to the database. Do not commit `.env` or place secrets in `vercel.json`.
 
+### Store provider OAuth credentials in Supabase Vault
+
+After applying migrations, store provider app credentials in Supabase Dashboard > Vault using the secret names expected by the app. The OAuth start/callback and token refresh code reads these credentials from Vault; environment variables with the same names can be used as an optional override. Do not use `VITE_` names for secrets.
+
+| Provider | Vault secret names |
+|---|---|
+| X | `X_CLIENT_ID`, `X_CLIENT_SECRET` |
+| YouTube | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` |
+| Facebook and Instagram | `META_APP_ID`, `META_APP_SECRET` |
+| TikTok | `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET` |
+
+Register `https://your-project.vercel.app/api/oauth/callback` as the callback URL in each provider app. User-specific social access and refresh tokens are still obtained through OAuth and encrypted in the application database.
+
 ### Run the publisher worker
 
-Vercel hosts the request-serving Express app; it does not keep the polling process in `server/worker.js` running continuously. Deploy a separate always-on Node background worker (for example, on Render, Railway, or Fly.io) with this repository, `npm install`, and `npm run worker`. Give it the same `SUPABASE_URL`, server-only `SUPABASE_SERVICE_ROLE_KEY`, `TOKEN_ENCRYPTION_KEY`, and provider credentials used by the API. The worker reads and updates scheduled jobs directly in Supabase; no Redis service is required.
+Vercel hosts the request-serving Express app; it does not keep the polling process in `server/worker.js` running continuously. Deploy a separate always-on Node background worker (for example, on Render, Railway, or Fly.io) with this repository, `npm install`, and `npm run worker`. Give it the same `SUPABASE_URL`, server-only `SUPABASE_SERVICE_ROLE_KEY`, and `TOKEN_ENCRYPTION_KEY` used by the API. Provider credentials are loaded from Supabase Vault. The worker reads and updates scheduled jobs directly in Supabase; no Redis service is required.
 
 ## Implemented backend
 
@@ -47,7 +59,7 @@ Vercel hosts the request-serving Express app; it does not keep the polling proce
 
 ## Provider setup and real-world limits
 
-Users create an OmniPost account and sign in before linking social accounts from **Connections**. Login and the dashboard work with no social accounts linked; scheduling and publishing require a connected account. Each user authorizes their own accounts through OAuth, and their access/refresh tokens are encrypted in PostgreSQL. Users never enter personal social tokens in environment variables. Configure the shared provider OAuth app client ID/secret only for platforms you enable, and register `APP_URL/api/oauth/callback` with each provider. Provider app review, granted scopes, account type, rate limits, quotas, and platform policies still apply. Configure S3/R2 values and a public HTTPS media base URL before uploading media. Set the bucket CORS policy to allow browser `PUT` requests from `APP_URL` with the `Content-Type` header.
+Users create an OmniPost account and sign in before linking social accounts from **Connections**. Login and the dashboard work with no social accounts linked; scheduling and publishing require a connected account. Each user authorizes their own accounts through OAuth, and their access/refresh tokens are encrypted in Supabase. Users never enter personal social tokens in environment variables. Store each enabled provider's shared app ID/key and secret in Supabase Vault, then register `APP_URL/api/oauth/callback` with that provider. Provider app review, granted scopes, account type, rate limits, quotas, and platform policies still apply. Configure S3/R2 values and a public HTTPS media base URL before uploading media. Set the bucket CORS policy to allow browser `PUT` requests from `APP_URL` with the `Content-Type` header.
 
 The adapters intentionally reject unsupported combinations, such as X media uploads and TikTok photo posts. TikTok audience settings are checked against creator account options at publish time. Platform analytics and evergreen recurrence are not implemented. OAuth refresh is implemented for X, Google/YouTube, and TikTok; Meta page-token renewal depends on the token type and must be handled according to the Meta app's setup. Provider API versions and review requirements can change; configure `META_GRAPH_VERSION` as needed.
 
