@@ -29,7 +29,7 @@ Configure these Vercel Production environment variables before relying on the li
 - `TOKEN_ENCRYPTION_KEY`: 64 hexadecimal characters.
 - `PGPOOL_MAX`: keep low for serverless instances (default `3`).
 - `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_PUBLIC_BASE_URL`, and optionally `S3_ENDPOINT` for uploads.
-- Provider OAuth credentials for channels you intend to connect. Add each deployed callback URL, `https://your-project.vercel.app/api/oauth/callback`, to the provider app.
+- Shared provider OAuth app credentials (client ID/key and client secret) only for channels you intend to enable. These are app credentials, not users' personal social tokens. Add each deployed callback URL, `https://your-project.vercel.app/api/oauth/callback`, to the provider app. Users can sign in without connecting a channel; linking requires the corresponding provider app credentials.
 
 Apply migrations once to the production database from a trusted machine or deployment job: set its production `DATABASE_URL` and run `npm run migrate`. Do not commit `.env` or place secrets in `vercel.json`.
 
@@ -49,7 +49,7 @@ Vercel hosts the request-serving Express app; it does not keep the BullMQ consum
 
 ## Provider setup and real-world limits
 
-Set the relevant OAuth client credentials in `.env` and register `APP_URL/api/oauth/callback` with each provider. Provider app review, granted scopes, account type, rate limits, quotas, and platform policies still apply. Configure S3/R2 values and a public HTTPS media base URL before uploading media. Set the bucket CORS policy to allow browser `PUT` requests from `APP_URL` with the `Content-Type` header.
+Users create an OmniPost account and sign in before linking social accounts from **Connections**. Login and the dashboard work with no social accounts linked; scheduling and publishing require a connected account. Each user authorizes their own accounts through OAuth, and their access/refresh tokens are encrypted in PostgreSQL. Users never enter personal social tokens in environment variables. Configure the shared provider OAuth app client ID/secret only for platforms you enable, and register `APP_URL/api/oauth/callback` with each provider. Provider app review, granted scopes, account type, rate limits, quotas, and platform policies still apply. Configure S3/R2 values and a public HTTPS media base URL before uploading media. Set the bucket CORS policy to allow browser `PUT` requests from `APP_URL` with the `Content-Type` header.
 
 The adapters intentionally reject unsupported combinations, such as X media uploads and TikTok photo posts. TikTok audience settings are checked against creator account options at publish time. Platform analytics and evergreen recurrence are not implemented. OAuth refresh is implemented for X, Google/YouTube, and TikTok; Meta page-token renewal depends on the token type and must be handled according to the Meta app's setup. Provider API versions and review requirements can change; configure `META_GRAPH_VERSION` as needed.
 
