@@ -25,7 +25,7 @@ app.get('/api/health', async (_req, res) => {
     databaseKey: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_ROLE_KEY)
   };
   let database='unavailable',databaseError;
-  try{await db.check();database='connected';}catch(error){const detail=error?.message||error?.error||String(error);const hint=error?.hint;databaseError=[error?.code,error?.status?`http_${error.status}`:null,detail,hint].filter(Boolean).join(': ').slice(0,240)||'unknown';console.error('Supabase health check failed:',databaseError);}
+  try{await db.check();database='connected';}catch(error){const nested=error?.error;const detail=error?.message||(typeof nested==='string'?nested:nested?.message)||String(error);const hint=error?.hint||nested?.hint;databaseError=[error?.code,error?.status?`http_${error.status}`:null,detail,hint].filter(Boolean).join(': ').slice(0,240)||'unknown';console.error('Supabase health check failed:',databaseError);}
   const status=database==='connected'&&configuration.jwt&&configuration.tokenEncryption?'ok':'degraded';
   res.status(status==='ok'?200:503).json({status,database,...(databaseError?{databaseError}:{}),configuration,time:new Date().toISOString()});
 });
