@@ -22,10 +22,10 @@ app.get('/api/health', async (_req, res) => {
     supabase: Boolean(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL),
     databaseKey: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_ROLE_KEY)
   };
-  const checks=await Promise.allSettled([db.check()]);
-  const database=checks[0].status==='fulfilled'?'connected':'unavailable';
+  let database='unavailable',databaseError;
+  try{await db.check();database='connected';}catch(error){databaseError=error.code||`http_${error.status||'unknown'}`;console.error('Supabase health check failed:',databaseError,error.message);}
   const status=database==='connected'&&configuration.jwt&&configuration.tokenEncryption?'ok':'degraded';
-  res.status(status==='ok'?200:503).json({status,database,configuration,time:new Date().toISOString()});
+  res.status(status==='ok'?200:503).json({status,database,...(databaseError?{databaseError}:{}),configuration,time:new Date().toISOString()});
 });
 auth.register(app);
 require('./oauth').register(app, auth.requireAuth);
@@ -133,7 +133,12 @@ app.post('/api/posts/:id/cancel', async (req,res,next) => {
 const webRoot=path.join(__dirname,'..','public');
 app.get('/',(_req,res)=>res.sendFile(path.join(webRoot,'index.html')));
 for(const asset of ['app.js','styles.css'])app.get(`/${asset}`,(_req,res)=>res.sendFile(path.join(webRoot,asset)));
-app.use((err,_req,res,_next) => { console.error(err); res.status(500).json({error: process.env.NODE_ENV === 'production' ? 'Internal server error.' : err.message}); });
+app.use((err,_req,res,_next) => {
+  console.error(err);
+  if(['PGRST205','42P01'].includes(err.code))return res.status(503).json({error:'Supabase schema is not installed. Run the generated migrations in Supabase SQL Editor.'});
+  if([401,403].includes(err.status))return res.status(503).json({error:'Supabase rejected the server key or table permissions. Check SUPABASE_SERVICE_ROLE_KEY in Vercel.'});
+  res.status(500).json({error:process.env.NODE_ENV==='production'?'Supabase request failed. Check Vercel Runtime Logs.':err.message});
+});
 const port=Number(process.env.PORT)||3000;
 if(require.main===module)app.listen(port,()=>console.log(`OmniPost server listening on http://localhost:${port}`));
 process.on('SIGTERM',()=>{if(require.main===module)process.exit(0);});
