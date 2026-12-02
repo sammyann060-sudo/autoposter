@@ -1,0 +1,35 @@
+# OmniPost
+
+OmniPost is a self-hosted social publishing app with a PostgreSQL-backed API, Redis/BullMQ scheduler, OAuth account linking, encrypted account tokens, and a browser dashboard.
+
+## Run locally
+
+Requirements: Node.js 20+, Docker Desktop, and provider developer apps for the channels you want to connect.
+
+1. Copy `.env.example` to `.env` and set `JWT_SECRET` (32+ random characters) and `TOKEN_ENCRYPTION_KEY` (64 hex characters). Set `APP_URL` to the URL you use in each provider's OAuth redirect allowlist; the callback path is `/api/oauth/callback`.
+2. Start the database and queue: `docker compose up -d`.
+3. Install dependencies: `npm install`.
+4. Apply migrations: `npm run migrate`.
+5. Start the API and dashboard: `npm start`.
+6. In another terminal, start the dispatcher and publishing worker: `npm run worker`.
+7. Open `http://localhost:3000`, create an account, and link provider accounts from **Connections**.
+
+Keep the API and worker running. The API checks PostgreSQL at `/api/health`. The worker checks due posts every 15 seconds and refreshes supported expiring tokens hourly. For production, use managed PostgreSQL/Redis, HTTPS, strong secrets, private storage credentials, backups, and a process supervisor.
+
+## Implemented backend
+
+- Versioned SQL migrations for users, linked accounts, articles, scheduled posts, and short-lived OAuth state.
+- Email/password registration and login, signed bearer sessions, request validation, auth rate limits, and owner-scoped APIs.
+- AES-256-GCM encryption for social access/refresh tokens.
+- OAuth authorization code flows with state; PKCE for X. The callback obtains account identities and stores tokens server-side.
+- Signed S3-compatible uploads for R2/S3, with URLs stored on articles for platform ingestion.
+- Post CRUD and scheduling APIs, a due-job dispatcher, BullMQ retries, status/error tracking, retry/cancel actions, and a basic post-count analytics endpoint.
+- Publisher adapters for text/image/video cases supported by each provider. Instagram, TikTok, and YouTube require public media URLs. TikTok requires a verified URL domain and approved Direct Post app. YouTube uploads default to private.
+
+## Provider setup and real-world limits
+
+Set the relevant OAuth client credentials in `.env` and register `APP_URL/api/oauth/callback` with each provider. Provider app review, granted scopes, account type, rate limits, quotas, and platform policies still apply. Configure S3/R2 values and a public HTTPS media base URL before uploading media. Set the bucket CORS policy to allow browser `PUT` requests from `APP_URL` with the `Content-Type` header.
+
+The adapters intentionally reject unsupported combinations, such as X media uploads and TikTok photo posts. TikTok audience settings are checked against creator account options at publish time. Platform analytics and evergreen recurrence are not implemented. OAuth refresh is implemented for X, Google/YouTube, and TikTok; Meta page-token renewal depends on the token type and must be handled according to the Meta app's setup. Provider API versions and review requirements can change; configure `META_GRAPH_VERSION` as needed.
+
+The UI displays OmniPost post counts, not platform impression/follower analytics. A queued post only becomes published after a provider returns success; failed posts remain visible with an error and can be retried from the API. Never expose `.env` or database credentials publicly.
