@@ -11,6 +11,8 @@ const auth = require('./auth');
 
 const app = express();
 app.disable('x-powered-by');
+// Vercel is the single trusted reverse-proxy hop in front of this Express app.
+app.set('trust proxy', 1);
 app.use(helmet({ contentSecurityPolicy: { directives: { defaultSrc:["'self'"],scriptSrc:["'self'"],styleSrc:["'self'","'unsafe-inline'",'https://fonts.googleapis.com'],fontSrc:["'self'",'https://fonts.gstatic.com','data:'],imgSrc:["'self'",'data:','blob:','https:'],mediaSrc:["'self'",'blob:','https:'],connectSrc:["'self'",'https:'],objectSrc:["'none'"],baseUri:["'self'"],frameAncestors:["'none'"],formAction:["'self'"] } } }));
 app.use(cors({ origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',') : false }));
 app.use(compression()); app.use(express.json({ limit: '2mb' }));
@@ -23,7 +25,7 @@ app.get('/api/health', async (_req, res) => {
     databaseKey: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_ROLE_KEY)
   };
   let database='unavailable',databaseError;
-  try{await db.check();database='connected';}catch(error){const detail=error?.message||String(error);databaseError=[error?.code,error?.status?`http_${error.status}`:null,error?.name,detail].filter(Boolean).join(': ').slice(0,180)||'unknown';console.error('Supabase health check failed:',databaseError);}
+  try{await db.check();database='connected';}catch(error){const detail=error?.message||error?.error||String(error);const hint=error?.hint;databaseError=[error?.code,error?.status?`http_${error.status}`:null,detail,hint].filter(Boolean).join(': ').slice(0,240)||'unknown';console.error('Supabase health check failed:',databaseError);}
   const status=database==='connected'&&configuration.jwt&&configuration.tokenEncryption?'ok':'degraded';
   res.status(status==='ok'?200:503).json({status,database,...(databaseError?{databaseError}:{}),configuration,time:new Date().toISOString()});
 });
@@ -136,7 +138,7 @@ for(const asset of ['app.js','styles.css'])app.get(`/${asset}`,(_req,res)=>res.s
 app.use((err,_req,res,_next) => {
   console.error(err);
   if(['PGRST205','42P01'].includes(err.code))return res.status(503).json({error:'Supabase schema is not installed. Run the generated migrations in Supabase SQL Editor.'});
-  if([401,403].includes(err.status))return res.status(503).json({error:'Supabase rejected the server key or table permissions. Check SUPABASE_SERVICE_ROLE_KEY in Vercel.'});
+  if([401,403].includes(err.status)||/invalid api key/i.test(err.message||err.error||''))return res.status(503).json({error:'Supabase rejected the server key. Set a valid secret key from the same project as SUPABASE_URL in Vercel.'});
   res.status(500).json({error:process.env.NODE_ENV==='production'?'Supabase request failed. Check Vercel Runtime Logs.':err.message});
 });
 const port=Number(process.env.PORT)||3000;
