@@ -7,3 +7,5 @@ CREATE TABLE IF NOT EXISTS oauth_states (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS oauth_states_expiry_idx ON oauth_states(expires_at);
+ALTER TABLE oauth_states ENABLE ROW LEVEL SECURITY;
+INSERT INTO schema_migrations(version) VALUES ('002_oauth_states.sql') ON CONFLICT (version) DO NOTHING;

@@ -29,8 +29,9 @@ function register(app, requireAuth) {
       if(!clientId||!process.env[spec.secret])return res.status(503).json({error:`${platform} OAuth app credentials are not configured.`});
       const state=b64url(crypto.randomBytes(32));
       const verifier=spec.pkce?b64url(crypto.randomBytes(48)):null;
-      await db.query('DELETE FROM oauth_states WHERE expires_at<now()');
-      await db.query('INSERT INTO oauth_states(state_hash,user_id,platform,code_verifier,expires_at) VALUES($1,$2,$3,$4,now()+interval \'10 minutes\')',[hash(state),req.user.id,platform,verifier]);
+      const api=db.client(),now=new Date();
+      const expired=await api.from('oauth_states').delete().lt('expires_at',now.toISOString());if(expired.error)throw expired.error;
+      const saved=await api.from('oauth_states').insert({state_hash:hash(state),user_id:req.user.id,platform,code_verifier:verifier,expires_at:new Date(now.getTime()+600000).toISOString()});if(saved.error)throw saved.error;
       const url=new URL(spec.authorize);
       if(platform!=='tiktok')url.searchParams.set('client_id',clientId);url.searchParams.set('redirect_uri',callbackUrl());url.searchParams.set('response_type','code');url.searchParams.set('scope',spec.scopes.join(' '));url.searchParams.set('state',state);
       if(platform==='youtube')url.searchParams.set('access_type','offline'),url.searchParams.set('prompt','consent');
@@ -45,9 +46,11 @@ function register(app, requireAuth) {
     if(typeof code!=='string'||typeof state!=='string')return res.status(400).send('Missing OAuth callback parameters.');
     let stateRow;
     try {
-      const found=await db.query('DELETE FROM oauth_states WHERE state_hash=$1 AND expires_at>now() RETURNING user_id,platform,code_verifier',[hash(state)]);
-      if(!found.rowCount)return res.status(400).send('OAuth state expired or invalid. Please restart the connection.');
-      stateRow=found.rows[0];
+      const api=db.client();
+      const found=await api.from('oauth_states').delete().eq('state_hash',hash(state)).gt('expires_at',new Date().toISOString()).select('state_hash,user_id,platform,code_verifier').maybeSingle();
+      if(found.error)throw found.error;
+      if(!found.data)return res.status(400).send('OAuth state expired or invalid. Please restart the connection.');
+      stateRow=found.data;
       const platform=stateRow.platform,spec=specs[platform],clientId=process.env[spec.client],clientSecret=process.env[spec.secret];
       let token;
       if(platform==='tiktok'){
@@ -70,7 +73,8 @@ function register(app, requireAuth) {
       const identities=await fetchIdentities(platform,accessToken);
       if(!identities.length)throw new Error('No eligible social account was returned by the provider.');
       for(const identity of identities){
-        await db.query(`INSERT INTO social_accounts(user_id,platform,platform_user_id,account_name,access_token,refresh_token,token_expires_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(user_id,platform,platform_user_id) DO UPDATE SET account_name=EXCLUDED.account_name,access_token=EXCLUDED.access_token,refresh_token=EXCLUDED.refresh_token,token_expires_at=EXCLUDED.token_expires_at,is_active=true,updated_at=now()`,[stateRow.user_id,platform,identity.id,identity.name,encrypt(identity.token||accessToken),encrypt(refreshToken),['facebook','instagram'].includes(platform)?null:expires]);
+        const saved=await api.from('social_accounts').upsert({user_id:stateRow.user_id,platform,platform_user_id:identity.id,account_name:identity.name,access_token:encrypt(identity.token||accessToken),refresh_token:encrypt(refreshToken),token_expires_at:['facebook','instagram'].includes(platform)?null:expires?.toISOString()||null,is_active:true,updated_at:new Date().toISOString()},{onConflict:'user_id,platform,platform_user_id'});
+        if(saved.error)throw saved.error;
       }
       res.redirect('/#connections?connected='+encodeURIComponent(platform));
     }catch(e){console.error('OAuth callback failed:',e.message);res.redirect('/#connections?oauth_error='+encodeURIComponent('Authorization failed. Check server logs and provider app settings.'));}

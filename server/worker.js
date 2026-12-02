@@ -1,7 +1,7 @@
 require('dotenv').config();
 const { Queue, Worker, UnrecoverableError } = require('bullmq');
 const Redis = require('ioredis');
-const { pool, query } = require('./db');
+const db = require('./db');
 const { decrypt } = require('./crypto');
 const { encrypt } = require('./crypto');
 
@@ -11,17 +11,15 @@ const queue = new Queue('omnipost-publish', { connection: queueConnection });
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function dispatchDue() {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const due = await client.query(`SELECT id FROM scheduled_posts WHERE status='pending' AND scheduled_for<=now() ORDER BY scheduled_for FOR UPDATE SKIP LOCKED LIMIT 50`);
-    for (const row of due.rows) {
-      await queue.add('publish', { postId: row.id }, { jobId: row.id, attempts: 3, backoff: { type: 'exponential', delay: 60000 }, removeOnComplete: 1000, removeOnFail: 5000 });
-      await client.query("UPDATE scheduled_posts SET status='processing',updated_at=now() WHERE id=$1", [row.id]);
-    }
-    await client.query('COMMIT');
-  } catch (error) { await client.query('ROLLBACK'); throw error; }
-  finally { client.release(); }
+  const api=db.client(),now=new Date().toISOString();
+  const due=await api.from('scheduled_posts').select('id').eq('status','pending').lte('scheduled_for',now).order('scheduled_for').limit(50);
+  if(due.error)throw due.error;
+  for(const row of due.data){
+    const claimed=await api.from('scheduled_posts').update({status:'processing',updated_at:now}).eq('id',row.id).eq('status','pending').select('id').maybeSingle();
+    if(claimed.error)throw claimed.error;if(!claimed.data)continue;
+    try{await queue.add('publish',{postId:row.id},{jobId:row.id,attempts:3,backoff:{type:'exponential',delay:60000},removeOnComplete:1000,removeOnFail:5000});}
+    catch(error){await api.from('scheduled_posts').update({status:'pending',updated_at:new Date().toISOString()}).eq('id',row.id).eq('status','processing');throw error;}
+  }
 }
 
 async function jsonRequest(url, options = {}) {
@@ -113,8 +111,9 @@ async function publish(post) {
 }
 
 async function refreshExpiringTokens() {
-  const due = await query(`SELECT id,platform,access_token,refresh_token FROM social_accounts WHERE is_active=true AND token_expires_at < now()+interval '24 hours' AND refresh_token IS NOT NULL LIMIT 100`);
-  for (const account of due.rows) {
+  const api=db.client(),cutoff=new Date(Date.now()+24*60*60*1000).toISOString();
+  const due=await api.from('social_accounts').select('id,platform,access_token,refresh_token').eq('is_active',true).lt('token_expires_at',cutoff).not('refresh_token','is',null).limit(100);if(due.error)throw due.error;
+  for (const account of due.data) {
     try {
       const refreshToken = decrypt(account.refresh_token);
       let endpoint, body, headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
@@ -135,24 +134,25 @@ async function refreshExpiringTokens() {
       if (!response.ok || !token.access_token) throw new Error(result.error_description || result.error?.message || result.error || `HTTP ${response.status}`);
       const nextRefresh = token.refresh_token || refreshToken;
       const expires = token.expires_in ? new Date(Date.now() + Number(token.expires_in) * 1000) : null;
-      await query('UPDATE social_accounts SET access_token=$2,refresh_token=$3,token_expires_at=$4,updated_at=now() WHERE id=$1', [account.id, encrypt(token.access_token), encrypt(nextRefresh), expires]);
+      const saved=await api.from('social_accounts').update({access_token:encrypt(token.access_token),refresh_token:encrypt(nextRefresh),token_expires_at:expires?.toISOString()||null,updated_at:new Date().toISOString()}).eq('id',account.id);if(saved.error)throw saved.error;
     } catch (error) { console.error(`Token refresh failed for account ${account.id}: ${error.message}`); }
   }
 }
 
 const worker = new Worker('omnipost-publish', async job => {
-  const result = await query(`SELECT sp.*,a.title,a.body_text,a.media_urls,a.media_type,a.platform_overrides,sa.platform,sa.platform_user_id,sa.access_token,sa.refresh_token FROM scheduled_posts sp JOIN articles a ON a.id=sp.article_id JOIN social_accounts sa ON sa.id=sp.social_account_id WHERE sp.id=$1`, [job.data.postId]);
-  if (!result.rowCount) throw new Error('Scheduled post no longer exists.');
-  const post = result.rows[0];
+  const api=db.client(),result=await api.from('scheduled_posts').select('*,articles!inner(*),social_accounts!inner(*)').eq('id',job.data.postId).maybeSingle();
+  if(result.error)throw result.error;if(!result.data)throw new Error('Scheduled post no longer exists.');
+  const {articles,social_accounts,...scheduled}=result.data;
+  const post={...articles,...scheduled,platform:social_accounts.platform,platform_user_id:social_accounts.platform_user_id,access_token:social_accounts.access_token,refresh_token:social_accounts.refresh_token};
   try {
     const published = await publish(post);
-    await query("UPDATE scheduled_posts SET status='published',platform_post_id=$2,published_at=now(),error_log=NULL,updated_at=now() WHERE id=$1", [post.id, published.id]);
-    await query(`UPDATE articles SET status=CASE WHEN EXISTS(SELECT 1 FROM scheduled_posts WHERE article_id=$1 AND status='published') THEN 'published'::article_status ELSE 'draft'::article_status END,updated_at=now() WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM scheduled_posts WHERE article_id=$1 AND status IN ('pending','processing'))`,[post.article_id]);
+    const saved=await api.from('scheduled_posts').update({status:'published',platform_post_id:published.id,published_at:new Date().toISOString(),error_log:null,updated_at:new Date().toISOString()}).eq('id',post.id);if(saved.error)throw saved.error;
+    await db.recalculateArticleStatus(post.article_id);
     return published;
   } catch (error) {
     const retrying = error.name !== 'UnrecoverableError' && job.attemptsMade + 1 < (job.opts.attempts || 1);
-    await query('UPDATE scheduled_posts SET status=$2,retry_count=retry_count+1,error_log=$3,updated_at=now() WHERE id=$1', [post.id, retrying ? 'pending' : 'failed', String(error.message).slice(0,4000)]);
-    if(!retrying)await query(`UPDATE articles SET status=CASE WHEN EXISTS(SELECT 1 FROM scheduled_posts WHERE article_id=$1 AND status='published') THEN 'published'::article_status ELSE 'draft'::article_status END,updated_at=now() WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM scheduled_posts WHERE article_id=$1 AND status IN ('pending','processing'))`,[post.article_id]);
+    const failed=await api.from('scheduled_posts').update({status:retrying?'pending':'failed',retry_count:(post.retry_count||0)+1,error_log:String(error.message).slice(0,4000),updated_at:new Date().toISOString()}).eq('id',post.id);if(failed.error)throw failed.error;
+    await db.recalculateArticleStatus(post.article_id);
     throw error;
   }
 }, { connection: new Redis(redisUrl, { maxRetriesPerRequest: null }), concurrency: 5 });
@@ -169,4 +169,4 @@ async function main() {
   }
 }
 main().catch(error => { console.error(error); process.exitCode=1; });
-process.on('SIGTERM', async () => { await worker.close(); await queue.close(); await pool.end(); process.exit(0); });
+process.on('SIGTERM', async () => { await worker.close(); await queue.close(); process.exit(0); });

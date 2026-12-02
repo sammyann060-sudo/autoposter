@@ -66,3 +66,12 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
   version VARCHAR(255) PRIMARY KEY,
   applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- The server uses a Supabase secret key and applies per-user ownership checks.
+-- Block direct access through the public/publishable API key.
+ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE social_accounts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE articles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scheduled_posts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE schema_migrations ENABLE ROW LEVEL SECURITY;
+INSERT INTO schema_migrations(version) VALUES ('001_initial.sql') ON CONFLICT (version) DO NOTHING;
