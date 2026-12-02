@@ -4,15 +4,12 @@ const helmet = require('helmet');
 const cors = require('cors');
 const compression = require('compression');
 const rateLimit = require('express-rate-limit');
-const { Queue } = require('bullmq');
-const Redis = require('ioredis');
 const path = require('node:path');
 const { z } = require('zod');
 const db = require('./db');
 const auth = require('./auth');
 
 const app = express();
-const publishQueue = new Queue('omnipost-publish', { connection: new Redis(process.env.REDIS_URL || 'redis://localhost:6379', { maxRetriesPerRequest: null }) });
 app.disable('x-powered-by');
 app.use(helmet({ contentSecurityPolicy: { directives: { defaultSrc:["'self'"],scriptSrc:["'self'"],styleSrc:["'self'","'unsafe-inline'",'https://fonts.googleapis.com'],fontSrc:["'self'",'https://fonts.gstatic.com','data:'],imgSrc:["'self'",'data:','blob:','https:'],mediaSrc:["'self'",'blob:','https:'],connectSrc:["'self'",'https:'],objectSrc:["'none'"],baseUri:["'self'"],frameAncestors:["'none'"],formAction:["'self'"] } } }));
 app.use(cors({ origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',') : false }));
@@ -23,15 +20,12 @@ app.get('/api/health', async (_req, res) => {
     jwt: Boolean(process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 32),
     tokenEncryption: /^[a-f\d]{64}$/i.test(process.env.TOKEN_ENCRYPTION_KEY || ''),
     supabase: Boolean(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL),
-    databaseKey: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_ROLE_KEY),
-    redis: Boolean(process.env.REDIS_URL)
+    databaseKey: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_ROLE_KEY)
   };
-  const withTimeout=(promise,ms)=>{let timer;return Promise.race([promise,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),ms);})]).finally(()=>clearTimeout(timer));};
-  const checks=await Promise.allSettled([withTimeout(db.check(),4000),withTimeout(publishQueue.client.then(client=>client.ping()),2500)]);
+  const checks=await Promise.allSettled([db.check()]);
   const database=checks[0].status==='fulfilled'?'connected':'unavailable';
-  const redis=checks[1].status==='fulfilled'&&checks[1].value==='PONG'?'connected':'unavailable';
-  const status=database==='connected'&&redis==='connected'&&configuration.jwt&&configuration.tokenEncryption?'ok':'degraded';
-  res.status(status==='ok'?200:503).json({status,database,redis,configuration,time:new Date().toISOString()});
+  const status=database==='connected'&&configuration.jwt&&configuration.tokenEncryption?'ok':'degraded';
+  res.status(status==='ok'?200:503).json({status,database,configuration,time:new Date().toISOString()});
 });
 auth.register(app);
 require('./oauth').register(app, auth.requireAuth);
@@ -124,10 +118,8 @@ app.post('/api/posts', async (req,res,next) => {
 });
 app.post('/api/posts/:id/retry', async (req,res,next) => {
   try {
-    const api=db.client(),post=await api.from('scheduled_posts').select('*,articles!inner(user_id)').eq('id',req.params.id).eq('articles.user_id',req.user.id).eq('status','failed').maybeSingle();if(post.error)throw post.error;if(!post.data)return res.status(404).json({error:'Failed post not found.'});
-    const changed=await api.from('scheduled_posts').update({status:'processing',error_log:null,updated_at:new Date().toISOString()}).eq('id',post.data.id).eq('status','failed').select('*').maybeSingle();if(changed.error)throw changed.error;if(!changed.data)return res.status(404).json({error:'Failed post not found.'});
-    try { await publishQueue.add('publish',{postId:changed.data.id},{jobId:`${changed.data.id}-manual-${Date.now()}`,attempts:3,backoff:{type:'exponential',delay:60000},removeOnComplete:1000,removeOnFail:5000}); }
-    catch(error) { await api.from('scheduled_posts').update({status:'failed',error_log:`Could not queue retry: ${error.message}`,updated_at:new Date().toISOString()}).eq('id',changed.data.id);throw error; }
+    const api=db.client(),post=await api.from('scheduled_posts').select('id,articles!inner(user_id)').eq('id',req.params.id).eq('articles.user_id',req.user.id).eq('status','failed').maybeSingle();if(post.error)throw post.error;if(!post.data)return res.status(404).json({error:'Failed post not found.'});
+    const changed=await api.from('scheduled_posts').update({status:'pending',retry_after:null,scheduled_for:new Date().toISOString(),error_log:null,updated_at:new Date().toISOString()}).eq('id',post.data.id).eq('status','failed').select('*').maybeSingle();if(changed.error)throw changed.error;if(!changed.data)return res.status(404).json({error:'Failed post not found.'});
     res.json({post:changed.data});
   }catch(e){next(e);}
 });
@@ -144,5 +136,5 @@ for(const asset of ['app.js','styles.css'])app.get(`/${asset}`,(_req,res)=>res.s
 app.use((err,_req,res,_next) => { console.error(err); res.status(500).json({error: process.env.NODE_ENV === 'production' ? 'Internal server error.' : err.message}); });
 const port=Number(process.env.PORT)||3000;
 if(require.main===module)app.listen(port,()=>console.log(`OmniPost server listening on http://localhost:${port}`));
-process.on('SIGTERM',async()=>{await publishQueue.close();if(require.main===module)process.exit(0);});
+process.on('SIGTERM',()=>{if(require.main===module)process.exit(0);});
 module.exports=app;

@@ -1,25 +1,21 @@
 require('dotenv').config();
-const { Queue, Worker, UnrecoverableError } = require('bullmq');
-const Redis = require('ioredis');
 const db = require('./db');
 const { decrypt } = require('./crypto');
 const { encrypt } = require('./crypto');
 
-const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
-const queueConnection = new Redis(redisUrl, { maxRetriesPerRequest: null });
-const queue = new Queue('omnipost-publish', { connection: queueConnection });
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+class UnrecoverableError extends Error {}
 
 async function dispatchDue() {
   const api=db.client(),now=new Date().toISOString();
-  const due=await api.from('scheduled_posts').select('id').eq('status','pending').lte('scheduled_for',now).order('scheduled_for').limit(50);
+  const due=await api.from('scheduled_posts').select('id').eq('status','pending').lte('scheduled_for',now).or(`retry_after.is.null,retry_after.lte.${now}`).order('scheduled_for').limit(10);
   if(due.error)throw due.error;
+  const claimedIds=[];
   for(const row of due.data){
-    const claimed=await api.from('scheduled_posts').update({status:'processing',updated_at:now}).eq('id',row.id).eq('status','pending').select('id').maybeSingle();
-    if(claimed.error)throw claimed.error;if(!claimed.data)continue;
-    try{await queue.add('publish',{postId:row.id},{jobId:row.id,attempts:3,backoff:{type:'exponential',delay:60000},removeOnComplete:1000,removeOnFail:5000});}
-    catch(error){await api.from('scheduled_posts').update({status:'pending',updated_at:new Date().toISOString()}).eq('id',row.id).eq('status','processing');throw error;}
+    const claim=await api.from('scheduled_posts').update({status:'processing',updated_at:now}).eq('id',row.id).eq('status','pending').select('id').maybeSingle();
+    if(claim.error)throw claim.error;if(claim.data)claimedIds.push(row.id);
   }
+  return claimedIds;
 }
 
 async function jsonRequest(url, options = {}) {
@@ -139,8 +135,8 @@ async function refreshExpiringTokens() {
   }
 }
 
-const worker = new Worker('omnipost-publish', async job => {
-  const api=db.client(),result=await api.from('scheduled_posts').select('*,articles!inner(*),social_accounts!inner(*)').eq('id',job.data.postId).maybeSingle();
+async function processPost(postId) {
+  const api=db.client(),result=await api.from('scheduled_posts').select('*,articles!inner(*),social_accounts!inner(*)').eq('id',postId).maybeSingle();
   if(result.error)throw result.error;if(!result.data)throw new Error('Scheduled post no longer exists.');
   const {articles,social_accounts,...scheduled}=result.data;
   const post={...articles,...scheduled,platform:social_accounts.platform,platform_user_id:social_accounts.platform_user_id,access_token:social_accounts.access_token,refresh_token:social_accounts.refresh_token};
@@ -150,23 +146,22 @@ const worker = new Worker('omnipost-publish', async job => {
     await db.recalculateArticleStatus(post.article_id);
     return published;
   } catch (error) {
-    const retrying = error.name !== 'UnrecoverableError' && job.attemptsMade + 1 < (job.opts.attempts || 1);
-    const failed=await api.from('scheduled_posts').update({status:retrying?'pending':'failed',retry_count:(post.retry_count||0)+1,error_log:String(error.message).slice(0,4000),updated_at:new Date().toISOString()}).eq('id',post.id);if(failed.error)throw failed.error;
+    const retryCount=(post.retry_count||0)+1,retrying=!(error instanceof UnrecoverableError)&&retryCount<3;
+    const retryAfter=retrying?new Date(Date.now()+60000*2**(retryCount-1)).toISOString():null;
+    const failed=await api.from('scheduled_posts').update({status:retrying?'pending':'failed',retry_count:retryCount,retry_after:retryAfter,error_log:String(error.message).slice(0,4000),updated_at:new Date().toISOString()}).eq('id',post.id);if(failed.error)throw failed.error;
     await db.recalculateArticleStatus(post.article_id);
-    throw error;
+    console.error(`Post ${post.id} ${retrying?'will retry':'failed'}:`,error.message);
   }
-}, { connection: new Redis(redisUrl, { maxRetriesPerRequest: null }), concurrency: 5 });
-worker.on('failed', (job,error) => console.error(`Post ${job?.data.postId} failed:`,error.message));
-worker.on('error', error => console.error('Worker error:',error));
+}
 
 async function main() {
-  console.log('OmniPost worker running; dispatching due posts every 15 seconds.');
+  console.log('OmniPost worker running; polling Supabase for due posts every 15 seconds.');
   let lastRefresh = 0;
   while (true) {
-    try { await dispatchDue(); } catch(error) { console.error('Dispatcher error:',error.message); }
+    try { const ids=await dispatchDue();await Promise.allSettled(ids.map(processPost)); } catch(error) { console.error('Dispatcher error:',error.message); }
     if (Date.now() - lastRefresh > 60 * 60 * 1000) { try { await refreshExpiringTokens(); } catch(error) { console.error('Token refresh scan failed:',error.message); } lastRefresh = Date.now(); }
     await sleep(15000);
   }
 }
 main().catch(error => { console.error(error); process.exitCode=1; });
-process.on('SIGTERM', async () => { await worker.close(); await queue.close(); process.exit(0); });
+process.on('SIGTERM', () => process.exit(0));

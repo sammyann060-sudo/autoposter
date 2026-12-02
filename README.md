@@ -1,18 +1,17 @@
 # OmniPost
 
-OmniPost is a social publishing app with a Supabase-backed data API, Redis/BullMQ scheduler, OAuth account linking, encrypted account tokens, and a browser dashboard.
+OmniPost is a social publishing app with a Supabase-backed data API and scheduler, OAuth account linking, encrypted account tokens, and a browser dashboard.
 
 ## Run locally
 
-Requirements: Node.js 20+, a Supabase project, Redis (Docker is included for local development), and provider developer apps for channels you want to connect.
+Requirements: Node.js 20+, a Supabase project, and provider developer apps for channels you want to connect.
 
 1. Copy `.env.example` to `.env` and set `SUPABASE_URL`, the server-only `SUPABASE_SERVICE_ROLE_KEY`, `JWT_SECRET` (32+ random characters), and `TOKEN_ENCRYPTION_KEY` (64 hex characters). Set `APP_URL` to the URL you use in each provider's OAuth redirect allowlist; the callback path is `/api/oauth/callback`.
-2. Start the local queue: `docker compose up -d redis`.
-3. Install dependencies: `npm install`.
-4. Generate the schema SQL with `node server/migrate.js > supabase_schema.sql`, then run that SQL in the Supabase Dashboard's SQL Editor.
-5. Start the API and dashboard: `npm start`.
-6. In another terminal, start the dispatcher and publishing worker: `npm run worker`.
-7. Open `http://localhost:3000`, create an account, and link provider accounts from **Connections**.
+2. Install dependencies: `npm install`.
+3. Generate the schema SQL with `node server/migrate.js > supabase_schema.sql`, then run that SQL in the Supabase Dashboard's SQL Editor.
+4. Start the API and dashboard: `npm start`.
+5. In another terminal, start the Supabase polling worker: `npm run worker`.
+6. Open `http://localhost:3000`, create an account, and link provider accounts from **Connections**.
 
 Keep the API and worker running. The API checks Supabase at `/api/health`. The worker checks due posts every 15 seconds and refreshes supported expiring tokens hourly. Never expose `SUPABASE_SERVICE_ROLE_KEY` or any Supabase secret key in a `VITE_` variable or browser bundle.
 
@@ -25,7 +24,6 @@ Configure these Vercel Production environment variables before relying on the li
 - `APP_URL`: the deployed HTTPS origin, for example `https://your-project.vercel.app`.
 - `SUPABASE_URL`: your Supabase project URL.
 - `SUPABASE_SERVICE_ROLE_KEY`: a Supabase secret/service-role key. This is server-only; never use a `VITE_` prefix or expose it in the browser.
-- `REDIS_URL`: a publicly reachable Redis URL; use `rediss://` when TLS is required.
 - `JWT_SECRET`: at least 32 random characters.
 - `TOKEN_ENCRYPTION_KEY`: 64 hexadecimal characters.
 - `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_PUBLIC_BASE_URL`, and optionally `S3_ENDPOINT` for uploads.
@@ -35,7 +33,7 @@ Apply the generated schema SQL once in the Supabase Dashboard's SQL Editor befor
 
 ### Run the publisher worker
 
-Vercel hosts the request-serving Express app; it does not keep the BullMQ consumer in `server/worker.js` running as a permanent process. Deploy a separate always-on Node background worker (for example, on Render, Railway, or Fly.io) with this repository, `npm install`, and `npm run worker`. Give it the same `SUPABASE_URL`, server-only `SUPABASE_SERVICE_ROLE_KEY`, `REDIS_URL`, `TOKEN_ENCRYPTION_KEY`, and provider credentials used by the API. Without this separate worker, scheduled posts will not be dispatched or published.
+Vercel hosts the request-serving Express app; it does not keep the polling process in `server/worker.js` running continuously. Deploy a separate always-on Node background worker (for example, on Render, Railway, or Fly.io) with this repository, `npm install`, and `npm run worker`. Give it the same `SUPABASE_URL`, server-only `SUPABASE_SERVICE_ROLE_KEY`, `TOKEN_ENCRYPTION_KEY`, and provider credentials used by the API. The worker reads and updates scheduled jobs directly in Supabase; no Redis service is required.
 
 ## Implemented backend
 
@@ -44,7 +42,7 @@ Vercel hosts the request-serving Express app; it does not keep the BullMQ consum
 - AES-256-GCM encryption for social access/refresh tokens.
 - OAuth authorization code flows with state; PKCE for X. The callback obtains account identities and stores tokens server-side.
 - Signed S3-compatible uploads for R2/S3, with URLs stored on articles for platform ingestion.
-- Post CRUD and scheduling APIs, a due-job dispatcher, BullMQ retries, status/error tracking, retry/cancel actions, and a basic post-count analytics endpoint.
+- Post CRUD and scheduling APIs, a Supabase-backed due-job poller with retries, status/error tracking, retry/cancel actions, and a basic post-count analytics endpoint.
 - Publisher adapters for text/image/video cases supported by each provider. Instagram, TikTok, and YouTube require public media URLs. TikTok requires a verified URL domain and approved Direct Post app. YouTube uploads default to private.
 
 ## Provider setup and real-world limits
