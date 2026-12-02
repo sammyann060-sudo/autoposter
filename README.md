@@ -23,7 +23,7 @@ The repository includes a root `index.js`, `vercel.json`, and a `public/` asset 
 Configure these Vercel Production environment variables before relying on the live app:
 
 - `APP_URL`: the deployed HTTPS origin, for example `https://your-project.vercel.app`.
-- `DATABASE_URL`: a publicly reachable PostgreSQL connection string. Prefer the provider's pooled/serverless connection endpoint; set `PGSSL=true` when the provider requires TLS.
+- `SUPABASE_DB_URL` (or `DATABASE_URL`): the PostgreSQL connection URI. For Supabase, copy the Transaction pooler URI from the project's **Connect** dialog and replace its password placeholder. Set `PGSSL=true`. The app uses Supabase Postgres directly; `SUPABASE_URL` and publishable/secret API keys do not replace this database URI and are not used by the current backend.
 - `REDIS_URL`: a publicly reachable Redis URL; use `rediss://` when TLS is required.
 - `JWT_SECRET`: at least 32 random characters.
 - `TOKEN_ENCRYPTION_KEY`: 64 hexadecimal characters.
@@ -31,7 +31,7 @@ Configure these Vercel Production environment variables before relying on the li
 - `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_PUBLIC_BASE_URL`, and optionally `S3_ENDPOINT` for uploads.
 - Shared provider OAuth app credentials (client ID/key and client secret) only for channels you intend to enable. These are app credentials, not users' personal social tokens. Add each deployed callback URL, `https://your-project.vercel.app/api/oauth/callback`, to the provider app. Users can sign in without connecting a channel; linking requires the corresponding provider app credentials.
 
-Apply migrations once to the production database from a trusted machine or deployment job: set its production `DATABASE_URL` and run `npm run migrate`. Do not commit `.env` or place secrets in `vercel.json`.
+Apply migrations once to the production database from a trusted machine or deployment job: set its production `SUPABASE_DB_URL` or `DATABASE_URL` and run `npm run migrate`. Do not commit `.env` or place secrets in `vercel.json`.
 
 ### Run the publisher worker
 

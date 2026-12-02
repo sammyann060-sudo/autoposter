@@ -1,7 +1,9 @@
 const { Pool } = require('pg');
 
 const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
+  // Supabase is PostgreSQL, so its pooler URI can be used directly here.
+  // Keep DATABASE_URL as the default for existing deployments.
+  connectionString: process.env.SUPABASE_DB_URL || process.env.DATABASE_URL,
   max: Number(process.env.PGPOOL_MAX) || 3,
   connectionTimeoutMillis: 5000,
   idleTimeoutMillis: 10000,

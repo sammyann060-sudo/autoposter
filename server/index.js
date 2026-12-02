@@ -22,7 +22,7 @@ app.get('/api/health', async (_req, res) => {
   const configuration = {
     jwt: Boolean(process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 32),
     tokenEncryption: /^[a-f\d]{64}$/i.test(process.env.TOKEN_ENCRYPTION_KEY || ''),
-    database: Boolean(process.env.DATABASE_URL),
+    database: Boolean(process.env.SUPABASE_DB_URL || process.env.DATABASE_URL),
     redis: Boolean(process.env.REDIS_URL)
   };
   const withTimeout=(promise,ms)=>{let timer;return Promise.race([promise,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),ms);})]).finally(()=>clearTimeout(timer));};
