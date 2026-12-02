@@ -12,8 +12,6 @@ const db = require('./db');
 const auth = require('./auth');
 
 const app = express();
-if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) throw new Error('Set JWT_SECRET to at least 32 characters in .env.');
-if (!/^[a-f\d]{64}$/i.test(process.env.TOKEN_ENCRYPTION_KEY || '')) throw new Error('Set TOKEN_ENCRYPTION_KEY to 64 hexadecimal characters in .env.');
 const publishQueue = new Queue('omnipost-publish', { connection: new Redis(process.env.REDIS_URL || 'redis://localhost:6379', { maxRetriesPerRequest: null }) });
 app.disable('x-powered-by');
 app.use(helmet({ contentSecurityPolicy: { directives: { defaultSrc:["'self'"],scriptSrc:["'self'"],styleSrc:["'self'","'unsafe-inline'",'https://fonts.googleapis.com'],fontSrc:["'self'",'https://fonts.gstatic.com','data:'],imgSrc:["'self'",'data:','blob:','https:'],mediaSrc:["'self'",'blob:','https:'],connectSrc:["'self'",'https:'],objectSrc:["'none'"],baseUri:["'self'"],frameAncestors:["'none'"],formAction:["'self'"] } } }));
@@ -21,12 +19,18 @@ app.use(cors({ origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split('
 app.use(compression()); app.use(express.json({ limit: '2mb' }));
 app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false }));
 app.get('/api/health', async (_req, res) => {
+  const configuration = {
+    jwt: Boolean(process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 32),
+    tokenEncryption: /^[a-f\d]{64}$/i.test(process.env.TOKEN_ENCRYPTION_KEY || ''),
+    database: Boolean(process.env.DATABASE_URL),
+    redis: Boolean(process.env.REDIS_URL)
+  };
   const withTimeout=(promise,ms)=>{let timer;return Promise.race([promise,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),ms);})]).finally(()=>clearTimeout(timer));};
   const checks=await Promise.allSettled([withTimeout(db.query('SELECT 1'),2500),withTimeout(publishQueue.client.then(client=>client.ping()),2500)]);
   const database=checks[0].status==='fulfilled'?'connected':'unavailable';
   const redis=checks[1].status==='fulfilled'&&checks[1].value==='PONG'?'connected':'unavailable';
-  const status=database==='connected'&&redis==='connected'?'ok':'degraded';
-  res.status(status==='ok'?200:503).json({status,database,redis,time:new Date().toISOString()});
+  const status=database==='connected'&&redis==='connected'&&configuration.jwt&&configuration.tokenEncryption?'ok':'degraded';
+  res.status(status==='ok'?200:503).json({status,database,redis,configuration,time:new Date().toISOString()});
 });
 auth.register(app);
 require('./oauth').register(app, auth.requireAuth);

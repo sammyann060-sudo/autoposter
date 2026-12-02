@@ -12,6 +12,7 @@ function requireAuth(req, res, next) {
 function register(app) {
   app.post('/api/auth/register', async (req, res, next) => {
     try {
+      if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) return res.status(503).json({ error: 'Authentication is not configured. Set a JWT_SECRET of at least 32 characters.' });
       const parsed = credentials.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: 'Use a valid email and a password with at least 10 characters.' });
       const email = parsed.data.email.toLowerCase().trim();
@@ -22,6 +23,7 @@ function register(app) {
   });
   app.post('/api/auth/login', async (req, res, next) => {
     try {
+      if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) return res.status(503).json({ error: 'Authentication is not configured. Set a JWT_SECRET of at least 32 characters.' });
       const parsed = credentials.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: 'Enter your email and password.' });
       const result = await db.query('SELECT id,email,password_hash FROM users WHERE email=$1', [parsed.data.email.toLowerCase().trim()]);
