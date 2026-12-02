@@ -141,10 +141,11 @@ app.post('/api/posts/:id/cancel', async (req,res,next) => {
   }catch(e){if(client)try{await client.query('ROLLBACK');}catch{}next(e);}finally{client?.release();}
 });
 
-const webRoot=path.join(__dirname,'..');
+const webRoot=path.join(__dirname,'..','public');
 app.get('/',(_req,res)=>res.sendFile(path.join(webRoot,'index.html')));
 for(const asset of ['app.js','styles.css'])app.get(`/${asset}`,(_req,res)=>res.sendFile(path.join(webRoot,asset)));
 app.use((err,_req,res,_next) => { console.error(err); res.status(500).json({error: process.env.NODE_ENV === 'production' ? 'Internal server error.' : err.message}); });
 const port=Number(process.env.PORT)||3000;
-app.listen(port,()=>console.log(`OmniPost server listening on http://localhost:${port}`));
-process.on('SIGTERM',async()=>{await publishQueue.close();await db.pool.end();process.exit(0);});
+if(require.main===module)app.listen(port,()=>console.log(`OmniPost server listening on http://localhost:${port}`));
+process.on('SIGTERM',async()=>{await publishQueue.close();await db.pool.end();if(require.main===module)process.exit(0);});
+module.exports=app;

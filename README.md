@@ -16,6 +16,27 @@ Requirements: Node.js 20+, Docker Desktop, and provider developer apps for the c
 
 Keep the API and worker running. The API checks PostgreSQL at `/api/health`. The worker checks due posts every 15 seconds and refreshes supported expiring tokens hourly. For production, use managed PostgreSQL/Redis, HTTPS, strong secrets, private storage credentials, backups, and a process supervisor.
 
+## Deploy the web app and API to Vercel
+
+The repository includes a root `index.js`, `vercel.json`, and a `public/` asset directory for Vercel's Express runtime and static CDN. Import the GitHub repository with the repository root as the Root Directory and `main` as the Production Branch. Vercel should detect the Express framework; do not set a custom output directory or run database migrations during the build.
+
+Configure these Vercel Production environment variables before relying on the live app:
+
+- `APP_URL`: the deployed HTTPS origin, for example `https://your-project.vercel.app`.
+- `DATABASE_URL`: a publicly reachable PostgreSQL connection string. Prefer the provider's pooled/serverless connection endpoint; set `PGSSL=true` when the provider requires TLS.
+- `REDIS_URL`: a publicly reachable Redis URL; use `rediss://` when TLS is required.
+- `JWT_SECRET`: at least 32 random characters.
+- `TOKEN_ENCRYPTION_KEY`: 64 hexadecimal characters.
+- `PGPOOL_MAX`: keep low for serverless instances (default `3`).
+- `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_PUBLIC_BASE_URL`, and optionally `S3_ENDPOINT` for uploads.
+- Provider OAuth credentials for channels you intend to connect. Add each deployed callback URL, `https://your-project.vercel.app/api/oauth/callback`, to the provider app.
+
+Apply migrations once to the production database from a trusted machine or deployment job: set its production `DATABASE_URL` and run `npm run migrate`. Do not commit `.env` or place secrets in `vercel.json`.
+
+### Run the publisher worker
+
+Vercel hosts the request-serving Express app; it does not keep the BullMQ consumer in `server/worker.js` running as a permanent process. Deploy a separate always-on Node background worker (for example, on Render, Railway, or Fly.io) with this repository, `npm install`, and `npm run worker`. Give it the same `DATABASE_URL`, `REDIS_URL`, `TOKEN_ENCRYPTION_KEY`, and the provider credentials used by the API. Keep the worker and Vercel app pointed at the same PostgreSQL and Redis instances. Without this separate worker, the website and API can deploy, but scheduled posts will not be dispatched or published.
+
 ## Implemented backend
 
 - Versioned SQL migrations for users, linked accounts, articles, scheduled posts, and short-lived OAuth state.
